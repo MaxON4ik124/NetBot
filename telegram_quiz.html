@@ -1,0 +1,164 @@
+﻿<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Компьютерные сети — тест</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+        body { margin: 0; background: var(--tg-theme-bg-color, Canvas); color: var(--tg-theme-text-color, CanvasText); }
+        main { box-sizing: border-box; max-width: 44rem; margin: auto; padding: 1rem 1rem 2rem; }
+        h1 { margin: 0 0 1.25rem; font-size: 1.65rem; }
+        fieldset, article { min-width: 0; margin: 0 0 1rem; padding: .85rem 1rem; border: 1px solid GrayText;
+            border-radius: .75rem; background: var(--tg-theme-section-bg-color, Canvas); }
+        legend, h2 { font-size: 1rem; font-weight: 650; white-space: pre-wrap; overflow-wrap: anywhere; }
+        h2 { margin: 0 0 .75rem; }
+        label { display: flex; align-items: baseline; gap: .55rem; padding: .45rem 0; overflow-wrap: anywhere; }
+        label input { margin: 0; flex: none; }
+        button { min-height: 2.75rem; padding: .55rem .9rem; margin: 0 .35rem .5rem 0; border: 0;
+            border-radius: .55rem; cursor: pointer; font: inherit;
+            background: var(--tg-theme-button-color, #1e5fa8); color: var(--tg-theme-button-text-color, #fff); }
+        button:disabled { opacity: .6; cursor: wait; }
+        small { display: block; margin-bottom: .35rem; }
+        dl, dd { margin: 0; }
+        dt { font-weight: 650; margin-top: .6rem; }
+        #status:empty { display: none; }
+    </style>
+</head>
+<body>
+<main>
+    <h1 id="title" tabindex="-1">Компьютерные сети</h1>
+    <p id="status" role="status"></p>
+    <div id="view"></div>
+</main>
+<script>
+    const telegram = window.Telegram?.WebApp;
+    telegram?.ready();
+    telegram?.expand();
+
+    const title = document.getElementById('title');
+    const status = document.getElementById('status');
+    const view = document.getElementById('view');
+
+    function el(tag, text, props) {
+        return Object.assign(document.createElement(tag), {textContent: text}, props);
+    }
+
+    function button(text, click) {
+        return el('button', text, {type: 'button', onclick: click});
+    }
+
+    function show(heading, ...content) {
+        title.textContent = heading;
+        status.textContent = '';
+        view.replaceChildren(...content);
+        title.focus();
+        window.scrollTo(0, 0);
+    }
+
+    async function request(path, body) {
+        const response = await fetch(new URL(path, window.location.href), body === undefined ? {cache: 'no-store'} : {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+    }
+
+    function menu() {
+        show('Компьютерные сети',
+            button('Марафон — все 49 вопросов', () => start('marathon')),
+            button('Вариант — 20 случайных вопросов', () => start('variant')));
+    }
+
+    async function start(mode) {
+        const buttons = view.querySelectorAll('button');
+        buttons.forEach(b => { b.disabled = true; });
+        status.textContent = 'Загрузка вопросов…';
+        try {
+            const questions = await request(`api/quiz/${mode}`);
+            renderQuiz(mode, questions);
+        } catch {
+            status.textContent = 'Не удалось загрузить вопросы. Попробуйте ещё раз.';
+        } finally {
+            buttons.forEach(b => { b.disabled = false; });
+        }
+    }
+
+    function renderQuiz(mode, questions) {
+        const form = el('form', '');
+        const fields = questions.map((question, index) => {
+            const field = el('fieldset', '');
+            field.append(el('legend', `${index + 1}. ${question.prompt}`));
+            if (question.multiple && !question.prompt.toLowerCase().includes('выберите несколько вариантов')) {
+                field.append(el('small', 'Можно выбрать несколько вариантов'));
+            }
+            for (const [key, text] of Object.entries(question.options)) {
+                const label = el('label', '');
+                label.append(el('input', '', {
+                    type: question.multiple ? 'checkbox' : 'radio', name: `q${question.number}`, value: key,
+                }), el('span', `${key}) ${text}`));
+                field.append(label);
+            }
+            form.append(field);
+            return field;
+        });
+        const submit = el('button', 'Завершить тест', {type: 'submit'});
+        const notice = el('p', '', {role: 'alert'});
+        form.append(submit, notice);
+        form.onsubmit = async event => {
+            event.preventDefault();
+            const data = new FormData(form);
+            const answers = questions.map(q => ({number: q.number, choices: data.getAll(`q${q.number}`)}));
+            const missing = answers.findIndex(answer => !answer.choices.length);
+            if (missing !== -1) {
+                const alert = el('small', `Ответьте на вопрос №${missing + 1}.`, {role: 'alert'});
+                form.querySelector('fieldset [role="alert"]')?.remove();
+                fields[missing].append(alert);
+                fields[missing].querySelector('input').focus();
+                fields[missing].scrollIntoView({block: 'center'});
+                return;
+            }
+            submit.disabled = true;
+            notice.textContent = 'Проверяем ответы…';
+            try {
+                const result = await request('api/quiz/submit', {mode, answers});
+                results(result, questions, answers);
+            } catch {
+                notice.textContent = 'Не удалось проверить ответы. Попробуйте ещё раз.';
+            } finally {
+                submit.disabled = false;
+            }
+        };
+        form.onchange = event => event.target.closest('fieldset')?.querySelector('[role="alert"]')?.remove();
+        show(mode === 'marathon' ? 'Марафон' : 'Вариант', form);
+    }
+
+    function results(result, questions, answers) {
+        show('Результат', el('p', `Правильных ответов: ${result.score} из ${result.total}`),
+            button('Посмотреть ошибки', () => review(result, questions, answers)), button('В меню', menu));
+    }
+
+    function review(result, questions, answers) {
+        const right = new Map(result.errors.map(error => [error.number, error.correct]));
+        const cards = questions.flatMap((question, index) => {
+            if (!right.has(question.number)) return [];
+            const card = el('article', '');
+            const details = el('dl', '');
+            for (const [heading, keys] of [
+                ['Ваш ответ', answers[index].choices], ['Правильный ответ', right.get(question.number)],
+            ]) {
+                details.append(el('dt', heading));
+                for (const key of keys) details.append(el('dd', `${key}) ${question.options[key]}`));
+            }
+            card.append(el('h2', `${index + 1}. ${question.prompt}`), details);
+            return [card];
+        });
+        show('Ошибки', button('К результату', () => results(result, questions, answers)),
+            ...(cards.length ? cards : [el('p', 'Ошибок нет.') ]));
+    }
+
+    menu();
+</script>
+</body>
+</html>
